@@ -1,6 +1,6 @@
 {
   "system": "STELLCODEX",
-  "version": 1,
+  "version": 2,
   "workspace_layout": {
     "root_required_children": [
       "infra",
@@ -42,7 +42,7 @@
   "profiles": [
     "single-node",
     "three-node",
-    "multi-node",
-    "scale-ready"
-  ]
+    "multi-node"
+  ],
+  "revision_policy": "Default branches are for rolling development; see system.release.json for release commits."
 }

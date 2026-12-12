@@ -10,23 +10,24 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Verify required files
+      - uses: actions/checkout@v4
+      - name: Validate release metadata and preflight tests
         run: |
-          test -f docker-compose.yml
-          test -f run.sh
-          test -f bootstrap.sh
-          test -f repos.lock.json
-          test -f deploy.sh
-
-      - name: Verify required profiles
-        run: |
+          set -euo pipefail
+          python3 scripts/release_sources.py check
+          python3 -m unittest discover -s tests -v
           test -f profiles/single-node.env
           test -f profiles/three-node.env
           test -f profiles/multi-node.env
+          test ! -f docker-compose.yml
 
-      - name: Docker compose syntax check
+      - name: Check out pinned product and service sources
+        run: bash bootstrap.sh --locked --workspace "$RUNNER_TEMP/stell-release"
+
+      - name: Validate canonical deployment Compose and build contexts
         run: |
-          docker compose config > /tmp/compose.out
+          set -euo pipefail
+          export STELLCODEX_REPO_ROOT="$RUNNER_TEMP/stell-release/stellcodex"
+          export STELLAI_REPO_ROOT="$RUNNER_TEMP/stell-release/stell-ai"
+          export ORCHESTRA_REPO_ROOT="$RUNNER_TEMP/stell-release/orchestra"
+          bash deploy.sh --env-file "$PWD/deploy/.env.example" --check

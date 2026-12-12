@@ -1,23 +1,15 @@
-# STELLCODEX — GitHub Closure Release
+# STELLCODEX — Git Source Snapshot
 
-This release marks the first fully GitHub-reproducible system state.
+`system.release.json` selects a source snapshot: a full SHA for StellCodex,
+STELL.AI and Orchestra, and the infra manifest's own commit (`self`).
+The checked-out values are printed by the canonical deploy preflight. CI
+validates the manifest and Compose inputs with those exact checkouts.
 
-## Included
-- bootstrap system
-- repository manifest (repos.lock.json)
-- deployment profiles
-- CI integration gate
+This pins Git sources, not container image digests, OS package mirrors,
+environment secrets, or Drive/PostgreSQL state. Do not treat the manifest as a
+live deployment record or a passed cross-service product test.
 
-## Guarantees
-- system can be rebuilt from GitHub
-- topology is configurable (single-node → multi-node)
-- infra integrity is validated via CI
-
-## Next Phase
-- runtime scaling
-- production hardening
-- distributed orchestration
-
----
-
-Status: BASELINE COMPLETE
+When preparing a new release, update the relevant source SHAs together, check
+the expected runtime definitions in CI, and run the product and restore smoke
+tests separately before approving deployment. Keep the infra commit and
+preflight SHA output with the release evidence.

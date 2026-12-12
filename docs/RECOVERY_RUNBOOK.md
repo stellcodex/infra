@@ -84,9 +84,9 @@ At the end of Phase 2:
 
 ## Minimum Recovery Order
 
-1. Clone or pull canonical repositories from GitHub
+1. Check out the recorded infra commit and bootstrap its pinned sibling revisions as described in the [system entrypoint](../SYSTEM_ENTRYPOINT.md)
 2. Materialize runtime environment files from approved secret storage
-3. Start infra/runtime topology
+3. Validate the canonical Compose model with `deploy.sh --env-file PATH --check`, then start the intended runtime topology
 4. Verify service health
 5. Reattach Drive-managed state
 6. Run smoke/restore validation

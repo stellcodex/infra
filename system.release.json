@@ -7,22 +7,26 @@
     "infra": {
       "repo": "stellcodex/infra",
       "branch": "main",
-      "role": "infrastructure-authority"
+      "role": "infrastructure-authority",
+      "commit": "self"
     },
     "stellcodex": {
       "repo": "stellcodex/stellcodex",
       "branch": "main",
-      "role": "product-api-authority"
+      "role": "product-api-authority",
+      "commit": "0438a1e52b388786ebeffa19678466dc8d9d8b32"
     },
     "stell-ai": {
       "repo": "stellcodex/stell-ai",
       "branch": "main",
-      "role": "intelligence-authority"
+      "role": "intelligence-authority",
+      "commit": "4744774d48babc38005fc1e7cd64a7475e4e8e74"
     },
     "orchestra": {
       "repo": "stellcodex/orchestra",
       "branch": "main",
-      "role": "execution-authority"
+      "role": "execution-authority",
+      "commit": "45b0cca295fe58e0e66d59bf8967c9df5440c660"
     }
   },
   "release_contract": {
