@@ -1,0 +1,76 @@
+name: Worker quota dependency repair
+on:
+  push:
+    branches: [codex/hf-worker-quota-fix]
+    paths: [.github/workflows/hf-worker-quota-fix.yml]
+  workflow_dispatch:
+permissions:
+  id-token: write
+concurrency:
+  group: hf-worker-quota-fix
+  cancel-in-progress: false
+jobs:
+  repair:
+    if: github.ref == 'refs/heads/codex/hf-worker-quota-fix'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      HF_OIDC_RESOURCE: spaces/stellcodex/stellcodex-worker-01
+      HF_HUB_DISABLE_TELEMETRY: '1'
+    steps:
+      - name: Install pinned official Hub CLI
+        run: |
+          python3 -m venv "$RUNNER_TEMP/hf-fix"
+          echo "$RUNNER_TEMP/hf-fix/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/hf-fix/bin/python" -m pip install "huggingface_hub==2.1.1"
+      - name: Repair only missing requirements file
+        run: |
+          python - <<'PY'
+          import io
+          import subprocess
+          from huggingface_hub import HfApi, CommitOperationAdd, hf_hub_download
+          from pathlib import Path
+
+          repo = "stellcodex/stellcodex-worker-01"
+          wanted = b"huggingface_hub==2.1.1\n"
+
+          def repair(api, download):
+              info = api.repo_info(repo_id=repo, repo_type="space", revision="main")
+              if not info.private or not info.sha:
+                  raise RuntimeError("Expected a private Space with an existing revision")
+              names = api.list_repo_files(repo_id=repo, repo_type="space", revision=info.sha)
+              if "requirements.txt" in names:
+                  old = Path(download(repo_id=repo, repo_type="space",
+                                      filename="requirements.txt", revision=info.sha)).read_bytes()
+                  if old == wanted:
+                      return "NO_CHANGE"
+                  raise RuntimeError("Existing requirements differ; review manually")
+              result = api.create_commit(
+                  repo_id=repo, repo_type="space", revision="main",
+                  parent_commit=info.sha,
+                  operations=[CommitOperationAdd(path_in_repo="requirements.txt",
+                                                 path_or_fileobj=io.BytesIO(wanted))],
+                  commit_message="Pin Hub dependency for ZeroGPU quota API",
+              )
+              saved = Path(download(repo_id=repo, repo_type="space",
+                                    filename="requirements.txt", revision=result.oid)).read_bytes()
+              if saved != wanted:
+                  raise RuntimeError("Readback mismatch")
+              return "REQUIREMENTS_VERIFIED"
+
+          try:
+              # OIDC token is retrieved in memory; never printed to logs.
+              token = subprocess.check_output(["hf", "auth", "token"],
+                                               text=True, stderr=subprocess.DEVNULL,
+                                               timeout=45).strip()
+              if not token.startswith("hf_"):
+                  raise RuntimeError("OIDC token unavailable")
+              api = HfApi(token=token)
+              def download(**kwargs):
+                  return hf_hub_download(**kwargs, token=token)
+              print(repair(api, download))
+          except Exception:
+              # Do not print upstream response bodies or credentials.
+              print("FAILED: check trusted publisher, repository state, and read permissions.")
+              raise SystemExit(1)
+          PY
