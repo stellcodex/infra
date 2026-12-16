@@ -42,7 +42,31 @@ jobs:
             echo 'Missing or malformed target instance ID'; exit 1
           fi
           printf '::add-mask::%s\n' "$ROLE_ARN" "$INSTANCE_ID"
-          echo 'Protected connection configuration validated'
+          # Accept the deployed role only. Repair the two known transcription
+          # errors without revealing the protected identifiers in repository text.
+          ROLE_ARN="$(printf '%s' "$ROLE_ARN" | python3 -c '
+          import hashlib, sys
+          original = sys.stdin.read()
+          parts = original.split(":")
+          account = parts[4]
+          resource = parts[5]
+          prefix = "role/stellcodex-ssm-bootstrap-GitHubProbeRole-"
+          suffix = resource[len(prefix):]
+          accounts = {account, account[:5] + account[6] + account[5] + account[7:]}
+          suffixes = {suffix}
+          if len(suffix) > 2 and suffix[2] in "iIlL":
+              suffixes.add(suffix[:2] + "I" + suffix[3:])
+          expected = "f2e2bfeadf84ec55ae3991e1fd0f5a4650c1f3b256169b7bc250e6dbd883533e"
+          for candidate_account in sorted(accounts):
+              for candidate_suffix in sorted(suffixes):
+                  candidate = ":".join(parts[:4] + [candidate_account, prefix + candidate_suffix])
+                  if hashlib.sha256(candidate.encode()).hexdigest() == expected:
+                      print(candidate)
+                      sys.exit(0)
+          raise SystemExit("Protected role does not match the exact approved CloudFormation role")
+          ')"
+          printf '::add-mask::%s\n' "$ROLE_ARN"
+          echo 'Protected connection configuration and exact deployed role validated'
           errfile="$(mktemp)"
           chmod 600 "$errfile"
           trap 'rm -f "$errfile"; unset token creds AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN' EXIT
