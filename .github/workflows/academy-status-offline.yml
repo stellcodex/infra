@@ -1,0 +1,76 @@
+name: Academy status offline
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'ops/academy-status/**'
+      - '.github/workflows/academy-status-offline.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: academy-status-offline-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  offline:
+    name: Offline / ${{ matrix.os }} / Python 3.11
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      PYTHONUTF8: '1'
+      ACADEMY_SOURCE: ${{ github.workspace }}/academy-source
+    steps:
+      - name: Preserve exact checked-out bytes on Windows
+        shell: bash
+        run: git config --global core.autocrlf false
+      - name: Checkout Infra candidate (read only)
+        uses: actions/checkout@v4
+        with:
+          path: infra
+          persist-credentials: false
+      - name: Checkout pinned public Academy source (read only)
+        uses: actions/checkout@v4
+        with:
+          repository: stellcodex/stell-ai
+          ref: e0d04a0387d4dc273c6528d61f490637f0a09c00
+          path: academy-source
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Validate source pin and static test dependency
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C "$ACADEMY_SOURCE" rev-parse HEAD)" = e0d04a0387d4dc273c6528d61f490637f0a09c00
+          python -m pip install --disable-pip-version-check PyYAML==6.0.2
+          python -c "import yaml"
+      - name: Run candidate tests under the Linux probe memory ceiling
+        if: runner.os == 'Linux'
+        shell: bash
+        working-directory: infra
+        run: |
+          set -euo pipefail
+          ulimit -v 131072
+          python -m unittest discover -s ops/academy-status/tests -v
+      - name: Run candidate tests on Windows (no Docker or AWS)
+        if: runner.os == 'Windows'
+        shell: bash
+        working-directory: infra
+        run: python -m unittest discover -s ops/academy-status/tests -v
+      - name: Recheck existing Foundation contracts
+        shell: bash
+        working-directory: academy-source
+        run: |
+          set -euo pipefail
+          python -m unittest discover -s tests -p 'test_academy_foundation_checkpoint.py' -v
+          python -m unittest discover -s tests -p 'test_academy_foundation_schedule.py' -v
+          python -m unittest discover -s tests -p 'test_academy_foundation_service.py' -v
