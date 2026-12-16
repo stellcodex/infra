@@ -1,0 +1,87 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: "REVIEW ONLY: separate Foundation snapshot inspector; no deployment or training"
+Parameters:
+  TargetInstanceId:
+    Type: String
+    AllowedPattern: '^i-([0-9a-f]{8}|[0-9a-f]{17})$'
+    Description: Must equal the existing owner-approved Stockholm health probe target.
+  AcademyOidcSubject:
+    Type: String
+    AllowedValues:
+      - repo:stellcodex/infra:environment:aws-academy-status
+      - repo:stellcodex@253206271/infra@1175652643:environment:aws-academy-status
+    Description: Exact reviewed subject; no wildcard.
+Conditions:
+  InStockholm: !Equals [!Ref 'AWS::Region', eu-north-1]
+Resources:
+  AcademyStatusDocument:
+    Condition: InStockholm
+    Type: AWS::SSM::Document
+    Properties:
+      Name: Stellcodex-Stockholm-AcademyStatus-v1
+      DocumentType: Command
+      DocumentFormat: YAML
+      Content:
+        schemaVersion: '2.2'
+        description: Read only coherent Foundation snapshots; no parameters, no training.
+        mainSteps:
+          - action: aws:runShellScript
+            name: academyStatus
+            inputs:
+              timeoutSeconds: '25'
+              runCommand:
+                - |
+                  set -eu
+                  PATH=/usr/bin:/bin
+                  export PATH
+                  PROGRAM=/opt/stellcodex/academy-status-v1/academy_status.py
+                  block() {
+                    printf '%s\n' '{"schema":"academy-status-v1","status":"blocked","reason":"verifier_not_installed_or_digest_mismatch","live_training_verified":false,"foundation_certified":false,"activation_permitted":false}'
+                    exit 2
+                  }
+                  for D in /opt /opt/stellcodex /opt/stellcodex/academy-status-v1; do
+                    test ! -L "$D" && test -d "$D" && test "$(stat -c '%u:%a' "$D")" = '0:755' || block
+                  done
+                  test ! -L "$PROGRAM" && test -f "$PROGRAM" && test "$(stat -c '%u:%a' "$PROGRAM")" = '0:444' || block
+                  if ! printf '%s  %s\n' 'f1d9131ebb01c29492c6fbac01bc9bd509ba7a488464f58eed3a9a08119189a7' "$PROGRAM" | sha256sum -c --status; then
+                    block
+                  fi
+                  ulimit -v 131072
+                  ulimit -t 15
+                  exec /usr/bin/python3 -I -B "$PROGRAM"
+  AcademyStatusDispatchRole:
+    Condition: InStockholm
+    Type: AWS::IAM::Role
+    Properties:
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !Sub arn:aws:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Ref AcademyOidcSubject
+      Policies:
+        - PolicyName: SendFixedAcademyStatusOnly
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: ssm:SendCommand
+                Resource:
+                  - !Sub arn:aws:ec2:eu-north-1:${AWS::AccountId}:instance/${TargetInstanceId}
+                  - !Sub arn:aws:ssm:eu-north-1:${AWS::AccountId}:document/${AcademyStatusDocument}
+                Condition:
+                  StringEquals:
+                    aws:RequestedRegion: eu-north-1
+Outputs:
+  AcademyStatusDocumentName:
+    Condition: InStockholm
+    Value: !Ref AcademyStatusDocument
+  AcademyStatusDispatchRoleArn:
+    Condition: InStockholm
+    Value: !GetAtt AcademyStatusDispatchRole.Arn

@@ -1,0 +1,20 @@
+{
+  "approval_id": "<owner-approval-reference>",
+  "operator_id": "<exclusive-operator-id>",
+  "target_instance_id": "<approved-existing-probe-target>",
+  "canonical_commit": "<approved-aligned-canonical-commit>",
+  "preflight_sha256": "<sha256>",
+  "preflight_output_sha256": "<sha256-of-private-transcript>",
+  "phase": "UNVERIFIED",
+  "v10_closed": false,
+  "context_marker": "CONTEXT_FAIL=1",
+  "preflight_exit": 1,
+  "checked_at": 0,
+  "authority": "Orchestra",
+  "exclusive": false,
+  "lease_until": 0,
+  "stop_requested": true,
+  "cad_busy": true,
+  "interactive_busy": true,
+  "telemetry_at": 0
+}
