@@ -1,0 +1,90 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Stellcodex Stockholm fixed read-only SSM probe (no EC2 modification)
+Parameters:
+  TargetInstanceId:
+    Type: String
+    AllowedPattern: "^i-([0-9a-f]{8}|[0-9a-f]{17})$"
+    Description: Exact EC2 instance ID selected by account owner in Stockholm.
+  OidcSubject:
+    Type: String
+    Default: repo:stellcodex/infra:environment:aws-ssm-diagnostics
+    AllowedValues:
+      - repo:stellcodex/infra:environment:aws-ssm-diagnostics
+      - repo:stellcodex@253206271/infra@1175652643:environment:aws-ssm-diagnostics
+    Description: Select the actual GitHub OIDC sub format; no wildcards.
+Resources:
+  InstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: ec2.amazonaws.com}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+  InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref InstanceRole]
+  ProbeDocument:
+    Type: AWS::SSM::Document
+    Properties:
+      Name: Stellcodex-Stockholm-HealthProbe-v1
+      DocumentType: Command
+      DocumentFormat: YAML
+      Content:
+        schemaVersion: '2.2'
+        description: Fixed read-only liveness and capacity probe; no command parameters.
+        mainSteps:
+          - action: aws:runShellScript
+            name: probe
+            inputs:
+              timeoutSeconds: '30'
+              runCommand:
+                - |
+                  set -eu
+                  test "$(uname -s)" = Linux
+                  test "$(nproc)" -ge 1
+                  grep -q "^MemTotal:" /proc/meminfo
+                  df -P / >/dev/null
+                  printf 'STELLCODEX_SSM_OK\n'
+  GitHubProbeRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !Sub arn:aws:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Ref OidcSubject
+      Policies:
+        - PolicyName: FixedStockholmProbeOnly
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: ssm:SendCommand
+                Resource:
+                  - !Sub arn:aws:ec2:eu-north-1:${AWS::AccountId}:instance/${TargetInstanceId}
+                  - !Sub arn:aws:ssm:eu-north-1:${AWS::AccountId}:document/${ProbeDocument}
+                Condition:
+                  StringEquals: {aws:RequestedRegion: eu-north-1}
+              - Effect: Allow
+                Action: ssm:GetCommandInvocation
+                Resource: '*'
+                Condition:
+                  StringEquals: {aws:RequestedRegion: eu-north-1}
+Outputs:
+  InstanceProfileName:
+    Value: !Ref InstanceProfile
+  GitHubRoleArn:
+    Value: !GetAtt GitHubProbeRole.Arn
+  ProbeDocumentName:
+    Value: !Ref ProbeDocument
