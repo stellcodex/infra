@@ -65,7 +65,17 @@ jobs:
         if: runner.os == 'Windows'
         shell: bash
         working-directory: infra
-        run: python -m unittest discover -s ops/academy-status/tests -v
+        run: |
+          set -euo pipefail
+          TEST_DIR="$(pwd -W)/ops/academy-status/tests"
+          # CreateProcess searches its working directory before System32.
+          # Run from Git Bash's own executable directory rather than invoking
+          # Windows' WSL bash shim. The test files remain byte-for-byte unchanged.
+          test -x "$BASH"
+          cd "$(dirname "$BASH")"
+          test -f bash.exe
+          python -c 'import subprocess; subprocess.run(["bash", "--version"], check=True)'
+          python -m unittest discover -s "$TEST_DIR" -v
       - name: Recheck existing Foundation contracts
         shell: bash
         working-directory: academy-source
