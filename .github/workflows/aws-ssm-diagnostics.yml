@@ -20,6 +20,7 @@ jobs:
       AWS_REGION: eu-north-1
       AWS_DEFAULT_REGION: eu-north-1
       AWS_PAGER: ""
+      AWS_STS_REGIONAL_ENDPOINTS: regional
       SSM_CONFIG: ${{ secrets.AWS_SSM_CONFIG }}
       ROLE_ARN: ${{ secrets.AWS_SSM_PROBE_ROLE_ARN }}
       INSTANCE_ID: ${{ secrets.AWS_SSM_TARGET_INSTANCE_ID }}
@@ -42,13 +43,59 @@ jobs:
           fi
           printf '::add-mask::%s\n' "$ROLE_ARN" "$INSTANCE_ID"
           echo 'Protected connection configuration validated'
-          token="$(curl --fail --silent --show-error --max-time 30 \
-             -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-             "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=sts.amazonaws.com" | jq -er .value)"
-          creds="$(aws sts assume-role-with-web-identity --role-arn "$ROLE_ARN" \
-             --role-session-name "ssm-probe-${GITHUB_RUN_ID}" --web-identity-token "$token" \
-             --duration-seconds 900 --query Credentials --output json)"
-          unset token
+          errfile="$(mktemp)"
+          chmod 600 "$errfile"
+          trap 'rm -f "$errfile"; unset token creds AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN' EXIT
+          creds=""
+          for attempt in 1 2 3; do
+            token="$(curl --fail --silent --show-error --max-time 30 --get \
+               --data-urlencode 'audience=sts.amazonaws.com' \
+               -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+               "$ACTIONS_ID_TOKEN_REQUEST_URL" | jq -er .value)"
+            printf '::add-mask::%s\n' "$token"
+            printf '%s' "$token" | python3 -c '
+          import sys, json, base64, time
+          def require(ok, message):
+              if not ok:
+                  raise SystemExit(message)
+          try:
+              part = sys.stdin.read().split(".")[1]
+              claims = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
+          except (ValueError, IndexError, TypeError):
+              raise SystemExit("OIDC token payload unreadable")
+          require(claims.get("iss") == "https://token.actions.githubusercontent.com", "OIDC issuer mismatch")
+          aud = claims.get("aud")
+          require(aud == "sts.amazonaws.com" or (isinstance(aud, list) and "sts.amazonaws.com" in aud), "OIDC audience mismatch")
+          require(isinstance(claims.get("exp"), (int, float)) and claims["exp"] > time.time(), "OIDC token expired")
+          require(claims.get("repository") == "stellcodex/infra", "OIDC repository mismatch")
+          require(claims.get("environment") == "aws-ssm-diagnostics", "OIDC environment mismatch")
+          require(claims.get("sub") == "repo:stellcodex/infra:environment:aws-ssm-diagnostics", "OIDC subject does not match deployed exact trust policy")
+          print("OIDC claim checks passed (signature not checked locally)")
+          '
+            if creds="$(aws sts assume-role-with-web-identity --region "$AWS_REGION" --role-arn "$ROLE_ARN" \
+                --role-session-name "ssm-probe-${GITHUB_RUN_ID}" --web-identity-token "$token" \
+                --duration-seconds 900 --query Credentials --output json 2>"$errfile")"; then
+              unset token
+              echo 'AWS STS federation: PASS'
+              break
+            fi
+            unset token
+            if grep -Eq 'InvalidIdentityToken|IDPCommunicationError' "$errfile"; then
+              echo "AWS STS rejected OIDC token or could not reach identity provider (attempt $attempt of 3)"
+              if [[ "$attempt" != 3 ]]; then sleep "$((attempt * 5))"; fi
+            elif grep -q 'AccessDenied' "$errfile"; then
+              echo 'AWS STS: AccessDenied; check exact role ARN and trust policy'
+              exit 1
+            else
+              echo 'AWS STS: unexpected federation error (details suppressed)'
+              exit 1
+            fi
+          done
+          if [[ -z "$creds" ]]; then
+            echo 'AWS STS federation failed after bounded retries; SSM not invoked'
+            exit 1
+          fi
+          rm -f "$errfile"
           export AWS_ACCESS_KEY_ID="$(jq -er .AccessKeyId <<<"$creds")"
           export AWS_SECRET_ACCESS_KEY="$(jq -er .SecretAccessKey <<<"$creds")"
           export AWS_SESSION_TOKEN="$(jq -er .SessionToken <<<"$creds")"
