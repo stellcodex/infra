@@ -1,0 +1,132 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Run the approved StellCodex production preflight on one existing managed EC2 instance.
+Parameters:
+  TargetInstanceId:
+    Type: String
+    AllowedPattern: '^i-([0-9a-f]{8}|[0-9a-f]{17})$'
+    Description: Existing managed EC2 instance approved as the production CAD target.
+  ApprovedSourceCommit:
+    Type: String
+    AllowedPattern: '^[0-9a-f]{40}$'
+    Description: Source commit independently verified on the approved production target.
+  ApprovedScriptSha256:
+    Type: String
+    AllowedPattern: '^[0-9a-f]{64}$'
+    Description: SHA-256 of the reviewed preflight script at the approved production revision.
+  OidcSubject:
+    Type: String
+    Default: repo:stellcodex/infra:environment:aws-production-preflight
+    AllowedValues:
+      - repo:stellcodex/infra:environment:aws-production-preflight
+      - repo:stellcodex@253206271/infra@1175652643:environment:aws-production-preflight
+Resources:
+  PreflightDocument:
+    Type: AWS::SSM::Document
+    Properties:
+      DocumentType: Command
+      DocumentFormat: YAML
+      Content:
+        schemaVersion: '2.2'
+        description: Run one integrity-checked existing preflight and emit a sanitized result.
+        mainSteps:
+          - action: aws:runShellScript
+            name: productionPreflight
+            inputs:
+              timeoutSeconds: '45'
+              runCommand:
+                - !Sub |
+                  #!/bin/bash
+                  set -euo pipefail
+                  export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+                  export LC_ALL=C
+                  unset BASH_ENV ENV CDPATH
+                  fail() { printf '%s\n' 'CONTEXT_FAIL=1'; exit 1; }
+                  root=/root/workspace
+                  script="$root/ops/preflight_context_guard.sh"
+                  test -f "$script" || fail
+                  commit=$(git --no-optional-locks -C "$root" rev-parse --verify HEAD 2>/dev/null) || fail
+                  test "$commit" = '${ApprovedSourceCommit}' || fail
+                  encoded=$(base64 -w 0 2>/dev/null < "$script") || fail
+                  hash=$(printf '%s' "$encoded" | base64 -d | sha256sum) || fail
+                  test "$hash" = '${ApprovedScriptSha256}  -' || fail
+                  output=$(printf '%s' "$encoded" | base64 -d |
+                    env -i HOME=/root PATH="$PATH" LC_ALL=C timeout 30s /bin/bash --noprofile --norc -p -s 2>&1) || fail
+                  printf '%s\n' "$output" | grep -Fxq 'CONTEXT_OK=1' || fail
+                  if printf '%s\n' "$output" | grep -Fxq 'CONTEXT_FAIL=1'; then fail; fi
+                  printf '%s\n' 'CONTEXT_OK=1'
+  ResultLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/events/stellcodex-production-preflight/${AWS::StackName}
+      RetentionInDays: 7
+  ResultDeliveryPolicy:
+    Type: AWS::Logs::ResourcePolicy
+    Properties:
+      PolicyName: !Sub ${AWS::StackName}-ssm-event-delivery
+      PolicyDocument: !Sub |
+        {
+          "Version": "2012-10-17",
+          "Statement": [{
+            "Effect": "Allow",
+            "Principal": {"Service": ["events.amazonaws.com", "delivery.logs.amazonaws.com"]},
+            "Action": ["logs:CreateLogStream", "logs:PutLogEvents"],
+            "Resource": "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${ResultLogGroup}:log-stream:*"
+          }]
+        }
+  ResultRule:
+    Type: AWS::Events::Rule
+    DependsOn: ResultDeliveryPolicy
+    Properties:
+      Description: Capture status events only for the fixed preflight document.
+      EventPattern:
+        source: [aws.ssm]
+        detail-type: ['EC2 Command Status-change Notification']
+        detail:
+          document-name: [!Ref PreflightDocument]
+      Targets:
+        - Id: PreflightStatus
+          Arn: !Sub arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${ResultLogGroup}
+  GitHubPreflightRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Ref OidcSubject
+      Policies:
+        - PolicyName: FixedProductionPreflight
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: ssm:SendCommand
+                Resource:
+                  - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/${TargetInstanceId}
+                  - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:document/${PreflightDocument}
+                Condition:
+                  StringEquals:
+                    aws:RequestedRegion: !Ref AWS::Region
+              - Effect: Allow
+                Action: logs:FilterLogEvents
+                Resource: !GetAtt ResultLogGroup.Arn
+                Condition:
+                  StringEquals:
+                    aws:RequestedRegion: !Ref AWS::Region
+Outputs:
+  RoleArn:
+    Value: !GetAtt GitHubPreflightRole.Arn
+  InstanceId:
+    Value: !Ref TargetInstanceId
+  DocumentName:
+    Value: !Ref PreflightDocument
+  LogGroup:
+    Value: !Ref ResultLogGroup
+  Region:
+    Value: !Ref AWS::Region
