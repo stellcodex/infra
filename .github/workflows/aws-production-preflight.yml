@@ -1,0 +1,75 @@
+name: AWS production context preflight
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: aws-production-context-preflight
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    if: github.repository == 'stellcodex/infra' && github.ref == 'refs/heads/main'
+    environment: aws-production-preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      id-token: write
+    env:
+      AWS_REGION: ${{ vars.AWS_PREFLIGHT_REGION }}
+      TARGET_INSTANCE: ${{ secrets.AWS_PREFLIGHT_INSTANCE_ID }}
+      PREFLIGHT_DOCUMENT: ${{ vars.AWS_PREFLIGHT_DOCUMENT }}
+      PREFLIGHT_LOG_GROUP: ${{ vars.AWS_PREFLIGHT_LOG_GROUP }}
+      AWS_PAGER: ''
+    steps:
+      - name: Verify required environment configuration
+        shell: bash
+        env:
+          PREFLIGHT_ROLE: ${{ secrets.AWS_PREFLIGHT_ROLE_ARN }}
+        run: |
+          set -euo pipefail
+          test -n "$AWS_REGION"
+          test -n "$TARGET_INSTANCE"
+          test -n "$PREFLIGHT_DOCUMENT"
+          test -n "$PREFLIGHT_LOG_GROUP"
+          test -n "$PREFLIGHT_ROLE"
+
+      - name: Assume the protected AWS preflight role
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        with:
+          role-to-assume: ${{ secrets.AWS_PREFLIGHT_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_PREFLIGHT_REGION }}
+          role-duration-seconds: 900
+          role-session-name: production-preflight-${{ github.run_id }}
+
+      - name: Execute the fixed document and verify its status event
+        shell: bash
+        run: |
+          set -euo pipefail
+          since=$(date +%s%3N)
+          command_id=$(aws ssm send-command \
+            --instance-ids "$TARGET_INSTANCE" \
+            --document-name "$PREFLIGHT_DOCUMENT" --document-version '1' \
+            --timeout-seconds 90 --query Command.CommandId --output text)
+          [[ "$command_id" =~ ^[0-9a-f-]{36}$ ]]
+
+          for attempt in $(seq 1 24); do
+            status=$(aws logs filter-log-events \
+              --log-group-name "$PREFLIGHT_LOG_GROUP" --start-time "$since" \
+              --filter-pattern "\"$command_id\"" --output json |
+              jq -r --arg id "$command_id" --arg doc "$PREFLIGHT_DOCUMENT" '
+                [.events[].message | fromjson |
+                  select(.source == "aws.ssm" and ."detail-type" == "EC2 Command Status-change Notification") |
+                  select(.detail."command-id" == $id and .detail."document-name" == $doc) |
+                  select(.detail.status != "Pending" and .detail.status != "InProgress" and .detail.status != "Delayed") |
+                  .detail.status] | last // ""')
+            case "$status" in
+              Success) printf '%s\n' 'CONTEXT_OK=1'; exit 0 ;;
+              '') sleep 10 ;;
+              *) printf '%s\n' 'CONTEXT_FAIL=1'; exit 1 ;;
+            esac
+          done
+          echo 'Preflight result event was not verified.'
+          exit 1
