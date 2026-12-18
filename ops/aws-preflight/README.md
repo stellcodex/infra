@@ -1,6 +1,6 @@
 # Üretim preflight erişimi
 
-Bu düzenek GitHub Actions üzerinden tek EC2 hedefindeki mevcut `/root/workspace/ops/preflight_context_guard.sh` betiğini çağırır. Çalışma kopyası commit’i ve betiğin SHA-256 özeti dağıtım sırasında sabitlenir. Başarılı SSM durumu, betiğin sıfır çıkış kodu ve tam `CONTEXT_OK=1` satırına bağlıdır. GitHub rolü yalnızca bu SSM belgesini gönderir ve ayrı CloudWatch grubundan komutun durum olayını okur. Ham betik çıktısı mühürlenmiş SSM sonucuna taşınmaz. Mevcut SSM bağlantı probu ve EC2 instance profili bu şablondan bağımsızdır.
+Bu düzenek GitHub Actions üzerinden tek EC2 hedefindeki mevcut `/root/workspace/ops/preflight_context_guard.sh` betiğini çağırır. Çalışma kopyası commit’i ve betiğin SHA-256 özeti dağıtım sırasında sabitlenir. Başarılı SSM durumu, betiğin sıfır çıkış kodu ve tam `CONTEXT_OK=1` satırına bağlıdır. GitHub rolü yalnızca bu SSM belgesini gönderir ve ayrı CloudWatch grubundan komutun durum olayını okur. SSM komut çıktısı yalnız sonuç işaretini içerir. Mevcut SSM bağlantı probu ve EC2 instance profili bu şablondan bağımsızdır.
 
 ## Etkinleştirme
 
