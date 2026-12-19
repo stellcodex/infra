@@ -39,3 +39,8 @@ It manages:
 - `stellcodex/stell-ai`
 - `stellcodex/orchestra`
 - `stellcodex/stell-assistant`
+
+## Operating the stack
+
+See [the canonical system entrypoint](SYSTEM_ENTRYPOINT.md) for pinned checkouts,
+Compose preflight, and the deploy procedure.
