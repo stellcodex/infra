@@ -1,0 +1,15 @@
+{
+  "approval_id": "<owner-approval-reference>",
+  "operator_id": "<exclusive-operator-id>",
+  "target_instance_id": "<approved-existing-probe-target>",
+  "source_db_id": "<owner-verified-original-db-identity>",
+  "session_id": "<original-session>",
+  "model_digest": "<original-operator-model-pin>",
+  "exam_version": "foundation-smoke-v1",
+  "academy_commit": "e0d04a0387d4dc273c6528d61f490637f0a09c00",
+  "canonical_commit": "<approved-aligned-canonical-commit>",
+  "state_sha256": "<sha256>",
+  "preflight_sha256": "<sha256>",
+  "baseline_sha256": "<sha256>",
+  "baseline_captured_at": 0
+}
