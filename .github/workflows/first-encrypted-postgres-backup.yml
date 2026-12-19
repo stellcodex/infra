@@ -1,0 +1,78 @@
+name: First encrypted PostgreSQL backup
+on:
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: first-encrypted-backup
+  cancel-in-progress: false
+jobs:
+  sealed-backup:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    environment: aws-backup-writer
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955
+        with:
+          persist-credentials: false
+      - name: Prepare PostgreSQL 17 client
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! -x /usr/lib/postgresql/17/bin/pg_dump ]]; then
+            keyfile=$(mktemp)
+            trap 'rm -f -- "$keyfile"' EXIT
+            curl --fail --silent --show-error --proto '=https' --tlsv1.2 --max-time 30 https://www.postgresql.org/media/keys/ACCC4CF8.asc -o "$keyfile"
+            fingerprint=$(gpg --batch --show-keys --with-colons "$keyfile" | awk -F: '$1=="fpr" {print $10}')
+            [[ "$fingerprint" == B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8 ]]
+            sudo install -m 0644 "$keyfile" /etc/apt/keyrings/first-backup-pgdg.asc
+            printf 'deb [signed-by=/etc/apt/keyrings/first-backup-pgdg.asc] https://apt.postgresql.org/pub/repos/apt noble-pgdg main\n' | sudo tee /etc/apt/sources.list.d/first-backup-pgdg.list >/dev/null
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends postgresql-client-17
+          fi
+          /usr/lib/postgresql/17/bin/pg_dump --version | grep -Eq '^pg_dump \(PostgreSQL\) 17\.'
+      - name: Seal backup without writing plaintext to disk
+        shell: bash
+        env:
+          ONEOFF_BACKUP_CONFIG: ${{ secrets.FIRST_BACKUP_CONFIG }}
+          ENVELOPE_PATH: ${{ runner.temp }}/first-backup.enc
+        run: |
+          set -euo pipefail
+          umask 077
+          if ! node scripts/first-backup/seal.mjs >/dev/null 2>&1; then
+            echo 'Export or archive verification failed; nothing was uploaded.'
+            exit 1
+          fi
+      - uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708
+        with:
+          role-to-assume: ${{ secrets.FIRST_BACKUP_AWS_ROLE }}
+          aws-region: eu-north-1
+          role-duration-seconds: 900
+          role-session-name: first-encrypted-backup
+          allowed-account-ids: ${{ secrets.FIRST_BACKUP_AWS_ACCOUNT }}
+          mask-aws-account-id: true
+      - name: Write once to private S3 object
+        shell: bash
+        env:
+          BUCKET: ${{ secrets.FIRST_BACKUP_S3_BUCKET }}
+          OBJECT_KEY: ${{ secrets.FIRST_BACKUP_S3_OBJECT }}
+          EXPECTED_ACCOUNT: ${{ secrets.FIRST_BACKUP_AWS_ACCOUNT }}
+          ENVELOPE_PATH: ${{ runner.temp }}/first-backup.enc
+        run: |
+          set -euo pipefail
+          [[ -s "$ENVELOPE_PATH" && "$EXPECTED_ACCOUNT" =~ ^[0-9]{12}$ ]]
+          checksum=$(openssl dgst -sha256 -binary "$ENVELOPE_PATH" | openssl base64 -A)
+          if ! aws s3api put-object --bucket "$BUCKET" --key "$OBJECT_KEY" --body "$ENVELOPE_PATH" --expected-bucket-owner "$EXPECTED_ACCOUNT" --if-none-match '*' --server-side-encryption AES256 --checksum-sha256 "$checksum" --content-type application/octet-stream --region eu-north-1 --no-cli-pager >/dev/null 2>&1; then
+            echo 'Conditional encrypted upload failed; no success claimed.'
+            exit 1
+          fi
+          echo 'Conditional encrypted upload accepted.'
+      - name: Remove local ciphertext
+        if: always()
+        shell: bash
+        env:
+          ENVELOPE_PATH: ${{ runner.temp }}/first-backup.enc
+        run: rm -f -- "$ENVELOPE_PATH"
